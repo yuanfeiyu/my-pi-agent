@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -185,6 +186,8 @@ class ModelRpcMixin:
             self.settings.default_model = model_name
             if resolved_prov:
                 self.settings.default_provider = resolved_prov
+            if resolved_prov == "openai" and getattr(getattr(new_llm, "config", None), "base_url", None):
+                self.settings.default_model = f"openai/{model_name}"
             save_settings(self.settings, paths.settings_path)
 
         ctx_win = resolve_model_context_window(model_name)
@@ -243,12 +246,13 @@ class ModelRpcMixin:
             },
         )
 
-    def _handle_models_list(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
+    async def _handle_models_list(self, req_id: Any, params: dict[str, Any]) -> dict[str, Any]:
         scope = params.get("scope", "configured")
         paths = self.paths or AgentPaths()
         auth_mgr = self.auth_mgr or AuthManager(auth_path=paths.auth_path)
         ws = Path(self.agent.workspace if self.agent else ".").resolve()
-        configured_providers, models = build_models_catalog(
+        configured_providers, models = await asyncio.to_thread(
+            build_models_catalog,
             paths=paths,
             auth_mgr=auth_mgr,
             workspace=ws,

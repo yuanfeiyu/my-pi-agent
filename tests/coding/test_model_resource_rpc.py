@@ -417,6 +417,62 @@ async def test_models_list_configured_vs_all_rpc(tmp_path: Path, monkeypatch: py
 
 
 @pytest.mark.anyio
+async def test_openai_gateway_models_can_be_selected_and_reopened(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    paths = AgentPaths(home=tmp_path / "home")
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    monkeypatch.setenv("MY_AGENT_HOME", str(paths.home))
+    monkeypatch.setenv("OPENAI_API_KEY", "gateway-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://gateway.example/v1/")
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    auth_mgr = AuthManager(auth_path=paths.auth_path)
+    auth_mgr.set_api_key("openai", "saved-key", base_url="https://other.example/v1")
+
+    model_id = "vendor/gpt-6.2-sol"
+
+    def get_models(url, *, headers, timeout):
+        assert url == "https://gateway.example/v1/models"
+        assert headers["Authorization"] == "Bearer gateway-key"
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            json={"data": [{"id": model_id}, {"id": model_id}, None]},
+        )
+
+    monkeypatch.setattr(httpx, "get", get_models)
+    server = RpcServer(paths=paths)
+    init = {"id": 1, "method": "initialize", "params": {"workspace": str(workspace), "no_session": True}}
+    assert (await server.handle_request(init))["result"]["status"] == "ok"
+
+    response = await server.handle_request({"id": 2, "method": "models_list"})
+    openai_models = [m["id"] for m in response["result"]["models"] if m["provider"] == "openai"]
+    assert openai_models == [model_id]
+
+    response = await server.handle_request(
+        {"id": 3, "method": "model_switch", "params": {"model": model_id, "provider": "openai", "persist": True}}
+    )
+    assert response["result"]["model"] == model_id
+    assert server.agent is not None
+    assert server.agent.llm.config.base_url == "https://gateway.example/v1/"
+    assert server.agent.llm.config.api_key == "gateway-key"
+
+    reopened = RpcServer(paths=paths)
+    result = (await reopened.handle_request(init))["result"]
+    assert result["model"] == model_id
+    assert result["provider"] == "openai"
+
+    def unavailable(url, **kwargs):
+        raise httpx.ConnectError("offline", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", unavailable)
+    response = await reopened.handle_request({"id": 4, "method": "models_list"})
+    assert any(m["id"] == "gpt-4o" and m["provider"] == "openai" for m in response["result"]["models"])
+
+
+@pytest.mark.anyio
 async def test_models_list_and_switch_deepseek_credential(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """验证当用户配置 DEEPSEEK_API_KEY 并使用自定义 DEEPSEEK_MODEL 时，各 Provider 凭据独立隔离且正常流转。"""
     custom_home = tmp_path / "home"

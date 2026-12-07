@@ -111,10 +111,14 @@ export class KernelBridge {
   public async switchModel(
     model: string,
     provider?: string,
+    persist = false,
   ): Promise<RpcResponseData> {
     const params: Record<string, unknown> = { model };
     if (provider !== undefined) {
       params.provider = provider;
+    }
+    if (persist) {
+      params.persist = true;
     }
     return this.call<RpcResponseData>("model_switch", params);
   }

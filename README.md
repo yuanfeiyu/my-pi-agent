@@ -212,6 +212,8 @@ npm test                  # 80 TUI tests passed (80 passed in 81 tests)
 npm start
 ```
 
+使用 OpenAI 兼容网关时，可以把 `OPENAI_API_KEY` 和 `OPENAI_BASE_URL` 放在仓库根目录的 `.env` 中，或在启动终端中设置同名环境变量。普通启动会读取这两项配置。进入 TUI 后输入 `/model` 拉取网关的模型列表，按 `Enter` 切换，或按 `Ctrl+S` 保存为默认模型。
+
 ---
 
 ## ✨ 核心特性全景 (What my-pi-agent can do)

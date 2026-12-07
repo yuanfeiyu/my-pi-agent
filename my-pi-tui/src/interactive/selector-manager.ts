@@ -107,6 +107,7 @@ export function openModelSelector(mode: InteractiveMode, initialSearch?: string)
             const switchRes: any = await mode.bridge.switchModel(
               defaultModel.id,
               defaultModel.provider,
+              true,
             );
             if (switchRes?.context_window || switchRes?.contextWindow) {
               mode.footer.update({
@@ -114,11 +115,6 @@ export function openModelSelector(mode: InteractiveMode, initialSearch?: string)
                   switchRes.context_window || switchRes.contextWindow,
               });
             }
-            await mode.bridge.setSetting("defaultModel", defaultModel.id);
-            await mode.bridge.setSetting(
-              "defaultProvider",
-              defaultModel.provider,
-            );
             mode.appendSystemNotice(
               `✓ 已成功切换并保存为默认模型: ${defaultModel.id} (${defaultModel.provider})`,
             );

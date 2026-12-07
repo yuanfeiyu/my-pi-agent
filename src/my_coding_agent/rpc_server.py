@@ -12,6 +12,8 @@ import threading
 from pathlib import Path
 from typing import Any, TextIO
 
+from dotenv import dotenv_values
+
 from my_agent_core.events import MessageEnd
 from my_agent_core.session import Session, SessionInfoEntry
 from my_agent_core.session.entries import (
@@ -540,6 +542,13 @@ async def main() -> None:
     parser.add_argument("--new-session", action="store_true", help="强制开启新会话")
     parser.add_argument("-d", "--debug", action="store_true", help="启用事件级 Debug 日志落盘模式")
     args = parser.parse_args()
+
+    env_file = Path.cwd() / ".env"
+    if env_file.is_file():
+        values = dotenv_values(env_file, encoding="utf-8-sig")
+        for name in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL"):
+            if value := values.get(name):
+                os.environ.setdefault(name, value)
 
     server = RpcServer()
     # 如果指定了启动工作区或模型，先行执行预初始化

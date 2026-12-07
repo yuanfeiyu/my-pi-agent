@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from my_agent_llm import LLM, Config
 from my_agent_llm.auth.manager import AuthManager
 from my_agent_llm.auth.schema import ApiKeyCredential, OAuthCredential
@@ -49,6 +51,53 @@ KNOWN_MODEL_CATALOG: list[dict[str, Any]] = [
     {"id": "claude-3-5-haiku-20241022", "provider": "anthropic", "name": "Claude 3.5 Haiku", "contextWindow": 200000},
     {"id": "claude-3-opus-20240229", "provider": "anthropic", "name": "Claude 3 Opus", "contextWindow": 200000},
 ]
+
+
+def _resolve_openai_connection(auth_mgr: AuthManager) -> tuple[str | None, str | None]:
+    env_key = os.environ.get("OPENAI_API_KEY")
+    env_url = os.environ.get("OPENAI_BASE_URL")
+    if env_key and env_url:
+        return env_key, env_url
+
+    credential = auth_mgr.get_credential("openai")
+    if isinstance(credential, ApiKeyCredential) and (key := credential.resolve_key()):
+        return key, credential.base_url or env_url
+    return env_key, env_url
+
+
+def _discover_openai_gateway_models(auth_mgr: AuthManager) -> list[dict[str, Any]]:
+    api_key, base_url = _resolve_openai_connection(auth_mgr)
+    if not api_key or not base_url:
+        return []
+
+    try:
+        response = httpx.get(
+            f"{base_url.rstrip('/')}/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=4.0,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return []
+
+    items = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return []
+
+    known = {item["id"]: item for item in KNOWN_MODEL_CATALOG if item["provider"] == "openai"}
+    models = {}
+    for item in items:
+        model_id = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(model_id, str) or not model_id.strip():
+            continue
+        models[model_id] = known.get(model_id) or {
+            "id": model_id,
+            "provider": "openai",
+            "name": model_id,
+            "contextWindow": resolve_model_context_window(model_id),
+        }
+    return list(models.values())
 
 
 def discover_deepseek_models_remote(
@@ -476,9 +525,16 @@ def build_models_catalog(
     """组装返回全量模型目录列表与已配置提供商集合。"""
     configured_providers = get_configured_providers(paths=paths, auth_mgr=auth_mgr, workspace=workspace)
 
+    gateway_models = []
+    if "openai" in configured_providers:
+        auth_mgr = auth_mgr or AuthManager(auth_path=(paths or AgentPaths()).auth_path)
+        gateway_models = _discover_openai_gateway_models(auth_mgr)
+
     models = []
     for item in KNOWN_MODEL_CATALOG:
         prov = item["provider"]
+        if prov == "openai" and gateway_models:
+            continue
         is_configured = prov in configured_providers
         if scope == "all" or is_configured:
             models.append(
@@ -487,6 +543,7 @@ def build_models_catalog(
                     "is_configured": is_configured,
                 }
             )
+    models.extend({**item, "is_configured": True} for item in gateway_models)
 
     is_antigravity_configured = "antigravity" in configured_providers
     if scope == "all" or is_antigravity_configured:
@@ -508,13 +565,10 @@ def build_models_catalog(
                 }
             )
 
-    custom_model = os.environ.get("OPENAI_MODEL") or os.environ.get("DEEPSEEK_MODEL")
-    if custom_model and not any(m["id"] == custom_model for m in models):
-        prov = (
-            "deepseek"
-            if "deepseek" in configured_providers
-            else ("openai" if "openai" in configured_providers else "default")
-        )
+    for prov in ("deepseek", "openai"):
+        custom_model = os.environ.get(f"{prov.upper()}_MODEL")
+        if not custom_model or any(m["id"] == custom_model and m["provider"] == prov for m in models):
+            continue
         if prov in configured_providers or scope == "all":
             ctx_win = resolve_model_context_window(custom_model)
             models.insert(
@@ -586,12 +640,7 @@ def resolve_initial_llm(
             api_key = os.environ.get("DEEPSEEK_API_KEY")
         base_url = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
     elif provider == "openai":
-        cred = auth_mgr.get_credential("openai")
-        if isinstance(cred, ApiKeyCredential):
-            api_key = cred.resolve_key()
-        if not api_key:
-            api_key = os.environ.get("OPENAI_API_KEY")
-        base_url = os.environ.get("OPENAI_BASE_URL")
+        api_key, base_url = _resolve_openai_connection(auth_mgr)
     elif provider == "anthropic":
         cred = auth_mgr.get_credential("anthropic")
         if isinstance(cred, ApiKeyCredential):
@@ -639,9 +688,9 @@ def switch_llm_model(
     if isinstance(provider, str):
         provider = provider.strip() or None
 
-    if "/" in raw_model:
+    if not provider and "/" in raw_model:
         prov_part, model_name = raw_model.split("/", 1)
-        provider = provider or prov_part.strip()
+        provider = prov_part.strip()
         model_name = model_name.strip()
     else:
         model_name = raw_model
@@ -667,7 +716,9 @@ def switch_llm_model(
 
     api_key = None
     base_url = None
-    if provider:
+    if provider == "openai":
+        api_key, base_url = _resolve_openai_connection(auth_mgr)
+    elif provider:
         cred = auth_mgr.get_credential(provider)
         if cred is not None:
             if isinstance(cred, ApiKeyCredential):
